@@ -76,7 +76,7 @@ do
     local aura = { name = "Mark of the Wild", auraInstanceID = 41, sourceUnit = "nameplate1", spellId = 1126, expirationTime = H.now + 600 }
     H.fire("UNIT_AURA", "player", { isFullUpdate = false, addedAuras = { aura }, updatedAuraInstanceIDs = {} })
     check("return prompt outranks party reminder", H.button.attributes.unit == "nameplate1", H.button.attributes.unit)
-    check("label counts the waiting party reminder", H.label and H.label.text == "Buff back Stranger?  (+1)",
+    check("label counts the waiting party reminder", H.label and H.label.text:find("Buff back Stranger") ~= nil and H.label.text:find("%(%+1%)") ~= nil,
         H.label and H.label.text)
 end
 
@@ -247,6 +247,91 @@ do
     check("debuffs do not prompt a buff-back", H.button.shown == false)
     H.cmd("status")
     check("debuff scan keeps the baseline ready", H.outputContains("baseline: ready"))
+end
+
+-- O. Feature 1: Sound notification plays when buff is detected.
+do
+    H.baseSetup()
+    H.addUnit("nameplate1", "Player-9-IIII", "SoundTest")
+    local aura = { name = "Mark of the Wild", auraInstanceID = 110, sourceUnit = "nameplate1", spellId = 1126, expirationTime = H.now + 600 }
+    H.fire("UNIT_AURA", "player", { isFullUpdate = false, addedAuras = { aura }, updatedAuraInstanceIDs = {} })
+    check("sound notification plays on buff", #H.soundsPlayed > 0)
+end
+
+-- P. Feature 2: Cooldown tracking shows in status.
+do
+    H.baseSetup()
+    H.cooldowns[1126] = { start = H.now - 5, duration = 10 }
+    H.addUnit("nameplate1", "Player-10-JJJJ", "CooldownTest")
+    local aura = { name = "Mark of the Wild", auraInstanceID = 120, sourceUnit = "nameplate1", spellId = 1126, expirationTime = H.now + 600 }
+    H.fire("UNIT_AURA", "player", { isFullUpdate = false, addedAuras = { aura }, updatedAuraInstanceIDs = {} })
+    check("prompt shown despite cooldown", H.button.shown == true)
+    -- Status should mention cooldown
+    H.cmd("status")
+    check("status shows cooldown info", H.outputContains("Cooldown"))
+end
+
+-- Q. Feature 3: Queue reordering commands work.
+do
+    H.baseSetup()
+    H.addUnit("nameplate1", "Player-11-KKKK", "First")
+    H.addUnit("nameplate2", "Player-12-LLLL", "Second")
+    local aura1 = { name = "Mark of the Wild", auraInstanceID = 130, sourceUnit = "nameplate1", spellId = 1126, expirationTime = H.now + 600 }
+    local aura2 = { name = "Mark of the Wild", auraInstanceID = 131, sourceUnit = "nameplate2", spellId = 1126, expirationTime = H.now + 600 }
+    H.fire("UNIT_AURA", "player", { isFullUpdate = false, addedAuras = { aura1 }, updatedAuraInstanceIDs = {} })
+    H.fire("UNIT_AURA", "player", { isFullUpdate = false, addedAuras = { aura2 }, updatedAuraInstanceIDs = {} })
+    H.cmd("status")
+    check("queue has two entries", H.outputContains("prompts: 2"))
+    H.cmd("priority")
+    check("priority command lists queue", H.outputContains("Queue priorities"))
+    H.cmd("move 2 1")
+    check("move command reorders queue", H.outputContains("Moved queue entry"))
+end
+
+-- R. Feature 4: Buff expiration countdown shown in label.
+do
+    H.baseSetup()
+    H.addUnit("nameplate1", "Player-13-MMMM", "TimerTest")
+    local aura = { name = "Mark of the Wild", auraInstanceID = 140, sourceUnit = "nameplate1", spellId = 1126, expirationTime = H.now + 600 }
+    H.fire("UNIT_AURA", "player", { isFullUpdate = false, addedAuras = { aura }, updatedAuraInstanceIDs = {} })
+    check("prompt shown with timer", H.button.shown == true)
+    check("label contains countdown", H.label and H.label.text:find("%[%d+s%]") ~= nil,
+        H.label and H.label.text)
+end
+
+-- S. Feature 5: Whisper integration sends message on successful cast.
+do
+    H.baseSetup()
+    BuffBackDB = { whisperEnabled = true }
+    H.addUnit("nameplate1", "Player-14-NNNN", "WhisperTest")
+    local aura = { name = "Mark of the Wild", auraInstanceID = 150, sourceUnit = "nameplate1", spellId = 1126, expirationTime = H.now + 600 }
+    H.fire("UNIT_AURA", "player", { isFullUpdate = false, addedAuras = { aura }, updatedAuraInstanceIDs = {} })
+    check("prompt shown before whisper test", H.button.shown == true)
+    H.click("LeftButton")
+    H.fire("UNIT_SPELLCAST_SUCCEEDED", "player", nil, 1126)
+    check("whisper sent after successful cast", #H.whispers > 0)
+    if #H.whispers > 0 then
+        check("whisper targets correct player", H.whispers[1].target == "WhisperTest", H.whispers[1].target)
+    end
+end
+
+-- T. Sound can be toggled via command.
+do
+    H.baseSetup()
+    H.cmd("sound")
+    check("sound toggle command works", H.outputContains("Sound notification disabled"))
+    H.cmd("sound")
+    check("sound toggle reverses", H.outputContains("Sound notification enabled"))
+end
+
+-- U. Whisper can be toggled via command.
+do
+    H.baseSetup()
+    BuffBackDB = {}
+    H.cmd("whisper")
+    check("whisper toggle command works", H.outputContains("Whisper integration enabled"))
+    H.cmd("whisper")
+    check("whisper toggle reverses", H.outputContains("Whisper integration disabled"))
 end
 
 H.stdout(string.format("\n%d passed, %d failed", pass, fail))

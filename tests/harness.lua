@@ -135,7 +135,30 @@ C_Spell = {
         return v
     end,
     IsPlayerSpell = function(id) return H.known[id] == true end,
+    GetSpellCooldown = function(id)
+        -- Return cooldown data if configured in test
+        local cd = H.cooldowns and H.cooldowns[id]
+        if cd then return cd.start, cd.duration end
+        return 0, 0
+    end,
 }
+
+-- Feature 1: Sound notification stub
+function PlaySoundFile(path, channel)
+    H.soundsPlayed = H.soundsPlayed or {}
+    H.soundsPlayed[#H.soundsPlayed + 1] = path
+end
+
+function PlaySound(id, channel)
+    H.soundsPlayed = H.soundsPlayed or {}
+    H.soundsPlayed[#H.soundsPlayed + 1] = "sound:" .. id
+end
+
+-- Feature 5: Whisper stub
+function SendWhisperMessage(target, message)
+    H.whispers = H.whispers or {}
+    H.whispers[#H.whispers + 1] = { target = target, message = message }
+end
 
 C_SpellBook = {
     GetNumSpellBookSkillLines = function() return 1 end,
@@ -204,6 +227,9 @@ function H.resetAll()
     H.label = nil
     H.status = nil
     H.stateDriver = nil
+    H.cooldowns = {}
+    H.soundsPlayed = {}
+    H.whispers = {}
     SlashCmdList = {}
     BuffBackDB = nil
 end

@@ -31,7 +31,7 @@ do
     check("prompt casts on the stranger", H.button.attributes.unit == "nameplate1", H.button.attributes.unit)
     check("prompt uses the buff spell", H.button.attributes.spell == 1126, H.button.attributes.spell)
     check("prompt is a spell action", H.button.attributes.type == "spell", H.button.attributes.type)
-    check("label names the stranger", H.label and H.label.text == "Buff back Stranger?", H.label and H.label.text)
+    check("label names the stranger", H.label and H.label.text:find("Buff back Stranger") ~= nil, H.label and H.label.text)
     check("no prompt-count suffix for one entry", H.label and not H.label.text:find("(+)", 1, true))
 
     H.click("LeftButton")
@@ -50,7 +50,7 @@ do
 
     check("prompt recovered through caster GUID", H.button.shown == true)
     check("recovered prompt targets the caster", H.button.attributes.unit == "target", H.button.attributes.unit)
-    check("recovered prompt names the caster", H.label and H.label.text == "Buff back Bob?", H.label and H.label.text)
+    check("recovered prompt names the caster", H.label and H.label.text:find("Buff back Bob") ~= nil, H.label and H.label.text)
 end
 
 -- 3. Secret auras do not error, and the addon recovers once they are readable.
@@ -216,6 +216,25 @@ do
     H.addUnit("target", "Player-2-AAAA", "Stranger")
     H.fire("PLAYER_TARGET_CHANGED")
     check("return prompt recovers when caster is resolvable", H.button.shown == true and H.button.attributes.unit == "target")
+end
+
+-- A same-duration refresh from a different caster must not be lost.
+do
+    H.baseSetup()
+    H.addUnit("nameplate1", "Player-2-AAAA", "First")
+    H.addUnit("nameplate2", "Player-3-BBBB", "Paladin")
+    local aura = { name = "Blessing of Kings", auraInstanceID = 220, sourceUnit = "nameplate1", expirationTime = H.now + 600 }
+    H.addAura("player", aura)
+    H.fire("PLAYER_ENTERING_WORLD")
+    H.now = H.now + 6
+    H.tick(3)
+    aura.sourceUnit = "nameplate2"
+    H.fire("UNIT_AURA", "player", { updatedAuraInstanceIDs = { 220 } })
+    check("different caster on unchanged expiry prompts", H.button.shown == true and H.button.attributes.unit == "nameplate2")
+    H.units.nameplate2 = nil
+    H.fire("NAME_PLATE_UNIT_REMOVED", "nameplate2")
+    H.cmd("status")
+    check("status explains a waiting unavailable caster", H.outputContains("Waiting for Paladin"))
 end
 
 H.stdout(string.format("\n%d passed, %d failed", pass, fail))

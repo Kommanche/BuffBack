@@ -25,6 +25,11 @@ When another player gives you a helpful buff, BuffBack names the caster and offe
 - A failed or rejected cast leaves the prompt in place, so you can try again.
 - Prompts expire after 60 seconds.
 - If the player is no longer a usable unit, the prompt is hidden while the request remains queued. It can reappear if they become available before it expires.
+- **Expiration countdown**: Return prompts show remaining time in the label (e.g., `[45s]`).
+- **Sound notification**: Optional audio cue when a buff is detected (toggle with `/buffback sound`).
+- **Cooldown tracking**: Status message shows spell cooldown when applicable.
+- **Whisper integration**: Automatically whisper the caster when you buff them back (toggle with `/buffback whisper`).
+- **Queue reordering**: Manually adjust prompt priority with `/buffback priority` and `/buffback move`.
 
 ### Self and party reminders (secondary)
 
@@ -70,6 +75,10 @@ The button is hidden during combat. Queued prompts are rechecked when combat end
 | `/buffback auto` | Restore automatic selection |
 | `/buffback clear` | Clear prompts and pause self/party reminders for 60 seconds |
 | `/buffback debug` | Toggle detection messages in chat (resets on reload) |
+| `/buffback sound` | Toggle sound notification when buff detected |
+| `/buffback whisper` | Toggle whisper integration for buff-back confirmation |
+| `/buffback priority` | Show current queue with priorities |
+| `/buffback move <from> <to>` | Reorder queue entries (1-based indices) |
 
 `/buffback test` and `/buffback casttest` are deliberately separate: the preview can never cast, while `casttest` exercises the real secure cast button. Both are unavailable in combat; `casttest` also requires a current friendly target.
 

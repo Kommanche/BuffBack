@@ -3,6 +3,7 @@ local addonName = ...
 local events = CreateFrame("Frame")
 local queue = {}
 local seen = {}
+local seenCasters = {}
 local baselineComplete = false
 local loginBaselineUntil = 0
 local activeEntry
@@ -11,6 +12,9 @@ local dragging = false
 local pendingCast
 local button, label, status
 local debugEnabled = false
+local soundEnabled = true
+local cooldownCache = {}
+local lastWhisper = {}
 local partyDismissed = {}
 local partyElapsed = 0
 local expiresAfter = 60
@@ -46,6 +50,58 @@ end
 
 local function say(message)
     print("|cff78d9ffBuffBack:|r " .. message)
+end
+
+-- Feature 1: Sound notification when buff detected
+local function playNotificationSound()
+    if not soundEnabled then return end
+    if PlaySoundFile then
+        pcall(PlaySoundFile, "Interface\\AddOns\\BuffBack\\sounds\\notification.ogg", "Master")
+    elseif PlaySound then
+        pcall(PlaySound, 8959, "Master") -- Raid marker star sound
+    end
+end
+
+-- Feature 2: Cooldown tracking for spells
+local function getSpellCooldown(spellID)
+    if not spellID or not C_Spell or not C_Spell.GetSpellCooldown then return 0, 0 end
+    local cached = cooldownCache[spellID]
+    local now = GetTime()
+    if cached and cached.start + cached.duration > now then
+        return cached.start, cached.duration
+    end
+    local ok, start, duration = pcall(C_Spell.GetSpellCooldown, spellID)
+    if ok and readable(start) and readable(duration) then
+        cooldownCache[spellID] = { start = start, duration = duration }
+        return start, duration
+    end
+    return 0, 0
+end
+
+local function isSpellOnCooldown(spellID)
+    local start, duration = getSpellCooldown(spellID)
+    if duration <= 0 then return false end
+    local now = GetTime()
+    return now >= start and now < start + duration
+end
+
+local function getCooldownRemaining(spellID)
+    local start, duration = getSpellCooldown(spellID)
+    if duration <= 0 then return 0 end
+    local now = GetTime()
+    local remaining = (start + duration) - now
+    return remaining > 0 and remaining or 0
+end
+
+-- Feature 5: Whisper integration for buff-back confirmation
+local function whisperCaster(guid, name, spellName)
+    if not guid or not name then return end
+    local now = GetTime()
+    if lastWhisper[guid] and now - lastWhisper[guid] < 30 then return end
+    lastWhisper[guid] = now
+    if SendWhisperMessage then
+        pcall(SendWhisperMessage, name, "Buffed you back with " .. spellName .. "! Thanks!")
+    end
 end
 
 local debugTimes = {}
@@ -344,6 +400,19 @@ local function auraBuffState(unit, info)
     return nil
 end
 
+local function auraCasterGUID(aura)
+    local source = aura.sourceUnit
+    if readable(source) and type(source) == "string" and UnitExists(source) then
+        local guid = UnitGUID(source)
+        if readable(guid) and type(guid) == "string" then return guid end
+    end
+    local id = aura.auraInstanceID
+    if readable(id) and type(id) == "number" and C_UnitAuras and C_UnitAuras.GetAuraCasterGUID then
+        local ok, guid = pcall(C_UnitAuras.GetAuraCasterGUID, "player", id)
+        if ok and readable(guid) and type(guid) == "string" then return guid end
+    end
+end
+
 local function addCaster(aura)
     if not aura or not readable(aura) or type(aura) ~= "table" then return end
 
@@ -362,14 +431,7 @@ local function addCaster(aura)
         if not readable(exists) or not exists then source = nil end
     end
 
-    local guid = source and UnitGUID(source)
-    if not readable(guid) or type(guid) ~= "string" then
-        guid = nil
-        if C_UnitAuras and C_UnitAuras.GetAuraCasterGUID then
-            local ok, caster = pcall(C_UnitAuras.GetAuraCasterGUID, "player", auraID)
-            if ok and readable(caster) and type(caster) == "string" then guid = caster end
-        end
-    end
+    local guid = auraCasterGUID(aura)
 
     local playerGUID = UnitGUID("player")
     if not readable(guid) or type(guid) ~= "string" then
@@ -425,7 +487,10 @@ local function addCaster(aura)
         sourceUnit = source,
         expires = GetTime() + expiresAfter,
         seq = nextSequence(),
+        buffName = auraName, -- Feature 4: Track buff name for expiration display
     })
+    -- Feature 1: Play sound notification
+    playNotificationSound()
     debugSay("Queued return prompt for " .. (name or "another player")
         .. (auraName and (" (" .. auraName .. ")") or "") .. ".")
 end
@@ -532,12 +597,21 @@ local function update()
     local suffix = remaining > 0 and ("  (+" .. remaining .. ")") or ""
     local name = entry.name or "another player"
 
+    -- Feature 4: Add buff expiration countdown for return prompts
+    local timeSuffix = ""
+    if entry.kind == "return" and entry.expires then
+        local timeLeft = entry.expires - GetTime()
+        if timeLeft > 0 then
+            timeSuffix = string.format(" [%ds]", math.floor(timeLeft))
+        end
+    end
+
     if entry.kind == "preview" then
         label:SetText("Preview: buff back " .. name .. "?" .. suffix)
     elseif entry.kind == "casttest" then
         label:SetText("Test: buff " .. name .. "?" .. suffix)
     elseif entry.kind == "return" then
-        label:SetText("Buff back " .. name .. "?" .. suffix)
+        label:SetText("Buff back " .. name .. "?" .. suffix .. timeSuffix)
     elseif entry.kind == "self" then
         label:SetText("Buff yourself?" .. suffix)
     else
@@ -545,6 +619,15 @@ local function update()
     end
 
     local range = matched and spellID and spellRange(spellID, unit) or nil
+    -- Feature 2: Check cooldown status for status message
+    local cooldownStatus = ""
+    if spellID and isSpellOnCooldown(spellID) then
+        local cdRemaining = getCooldownRemaining(spellID)
+        if cdRemaining > 0 then
+            cooldownStatus = string.format("  |  Cooldown: %ds", math.floor(cdRemaining))
+        end
+    end
+
     if not info then
         status:SetText(entry.preview and "Preview only - no spell will be cast"
             or "No supported buff known. Set one with /buffback spell <ID>")
@@ -555,11 +638,11 @@ local function update()
     elseif range == false and entry.kind ~= "self" then
         status:SetText("Out of range - move closer (click still attempts the cast)")
     elseif entry.kind == "self" then
-        status:SetText("Click to cast " .. info.name .. " on yourself  |  Right-click to dismiss")
+        status:SetText("Click to cast " .. info.name .. " on yourself  |  Right-click to dismiss" .. cooldownStatus)
     elseif entry.kind == "casttest" then
-        status:SetText("Test cast: " .. info.name .. "  |  Right-click to dismiss")
+        status:SetText("Test cast: " .. info.name .. "  |  Right-click to dismiss" .. cooldownStatus)
     else
-        status:SetText("Click to cast " .. info.name .. "  |  Right-click to dismiss")
+        status:SetText("Click to cast " .. info.name .. "  |  Right-click to dismiss" .. cooldownStatus)
     end
 
     button.icon:SetTexture(spellIcon(info))
@@ -596,7 +679,7 @@ local function scan(initial, changed)
 
     -- A full update is a resync point: discard old instance IDs. Ordinary
     -- scans merge into the existing set so a partial/secret read never wipes it.
-    if initial or fullUpdate then seen = {} end
+    if initial or fullUpdate then seen = {}; seenCasters = {} end
 
     local complete = true
 
@@ -628,8 +711,14 @@ local function scan(initial, changed)
         if not okAdded then complete = false end
     end
 
+    local updatedIDs = {}
+    if changed and readable(changed.updatedAuraInstanceIDs) and type(changed.updatedAuraInstanceIDs) == "table" then
+        for _, id in ipairs(changed.updatedAuraInstanceIDs) do
+            if readable(id) and type(id) == "number" then updatedIDs[id] = true end
+        end
+    end
     local failures = 0
-    local present = {}
+    local present, presentCasters = {}, {}
     if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
         for index = 1, 255 do
             local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", index, "HELPFUL")
@@ -647,10 +736,15 @@ local function scan(initial, changed)
                     local id, expiry = aura.auraInstanceID, aura.expirationTime
                     if readable(id) and type(id) == "number" then
                         local prior = seen[id]
+                        local previousCaster = seenCasters[id]
+                        local currentCaster = auraCasterGUID(aura)
                         local exp = (readable(expiry) and type(expiry) == "number" and expiry) or false
                         if not isBaseline then
                             if prior == nil then
                                 debugSay("New aura detected: " .. (aura.name or "unnamed") .. ".")
+                                addCaster(aura)
+                            elseif updatedIDs[id] and previousCaster and currentCaster and previousCaster ~= currentCaster then
+                                debugSay("An existing aura has a different caster.")
                                 addCaster(aura)
                             elseif type(prior) == "number" and exp and exp > prior + 0.05 then
                                 -- The same aura instance was refreshed.
@@ -660,6 +754,7 @@ local function scan(initial, changed)
                         end
                         seen[id] = exp
                         present[id] = exp
+                        if currentCaster then seenCasters[id] = currentCaster; presentCasters[id] = currentCaster end
                     else
                         complete = false
                     end
@@ -675,6 +770,7 @@ local function scan(initial, changed)
     if complete then
         -- Rebuild the known set so removed auras do not accumulate forever.
         seen = present
+        seenCasters = presentCasters
         baselineComplete = GetTime() >= loginBaselineUntil
     end
 
@@ -930,6 +1026,11 @@ SlashCmdList.BUFFBACK = function(message)
         else
             say("Active prompt: none")
         end
+        for _, entry in ipairs(queue) do
+            if entry.kind == "return" and not resolveUnit(entry) then
+                say("Waiting for " .. (entry.name or "a player") .. ": target them or move closer before the prompt expires.")
+            end
+        end
         if lastCasterMiss and GetTime() - lastCasterMiss.time < 120 then
             say("Last detected buff without a usable caster: " .. lastCasterMiss.name)
         end
@@ -982,8 +1083,37 @@ SlashCmdList.BUFFBACK = function(message)
         })
         update()
         say("Test prompt shown. Click to cast on your target; right-click to dismiss.")
+    elseif command == "sound" then
+        soundEnabled = not soundEnabled
+        BuffBackDB.soundEnabled = soundEnabled
+        say("Sound notification " .. (soundEnabled and "enabled" or "disabled") .. ".")
+    elseif command == "whisper" then
+        BuffBackDB.whisperEnabled = not BuffBackDB.whisperEnabled
+        say("Whisper integration " .. (BuffBackDB.whisperEnabled and "enabled" or "disabled") .. ".")
+    elseif command == "priority" then
+        -- Feature 3: Queue reordering - show current queue with priorities
+        say("Queue priorities (1=highest):")
+        for i, entry in ipairs(queue) do
+            local prio = priorityOf(entry)
+            say(string.format("  %d. %s [%s] - priority %d, seq %d", i, entry.name or "?", entry.kind or "?", prio, entry.seq or 0))
+        end
+        say("Use /buffback move <from> <to> to reorder (1-based indices).")
+    elseif command == "move" then
+        -- Feature 3: Manual queue reordering
+        local fromStr, toStr = arg:match("^(%d+)%s+(%d+)$")
+        local fromIdx, toIdx = tonumber(fromStr), tonumber(toStr)
+        if not fromIdx or not toIdx or fromIdx < 1 or toIdx < 1 or fromIdx > #queue or toIdx > #queue then
+            say("Usage: /buffback move <from> <to> (1-based queue indices)")
+            return
+        end
+        if fromIdx ~= toIdx then
+            local entry = table.remove(queue, fromIdx)
+            table.insert(queue, toIdx, entry)
+            say("Moved queue entry " .. fromIdx .. " to position " .. toIdx .. ".")
+            update()
+        end
     else
-        say("Commands: /buffback spell <ID> | auto | test | casttest | status | clear | debug. "
+        say("Commands: /buffback spell <ID> | auto | test | casttest | status | clear | debug | sound | whisper | priority | move. "
             .. "Shift-drag the icon to move it; right-click a prompt to dismiss it.")
     end
 end
@@ -1007,6 +1137,7 @@ events:SetScript("OnEvent", function(_, event, a, updateInfo, spellID)
     if event == "ADDON_LOADED" and a == addonName then
         BuffBackDB = BuffBackDB or {}
         selectedSpellID = BuffBackDB.spellID
+        soundEnabled = BuffBackDB.soundEnabled ~= false -- Default to true
         createUI()
     elseif event == "PLAYER_ENTERING_WORLD" then
         -- Existing buffs can arrive in several updates while the world loads.
@@ -1060,6 +1191,11 @@ events:SetScript("OnEvent", function(_, event, a, updateInfo, spellID)
                 if queued == entry then
                     if queued.kind == "party" or queued.kind == "self" then
                         partyDismissed[queued.guid] = GetTime() + 60
+                    end
+                    -- Feature 5: Whisper the caster when buffing back (if enabled)
+                    if BuffBackDB.whisperEnabled and queued.kind == "return" and queued.guid then
+                        local spellName = entry.actionSpellName or "your buff"
+                        whisperCaster(queued.guid, queued.name, spellName)
                     end
                     if activeEntry == queued then activeEntry = nil end
                     table.remove(queue, i)
